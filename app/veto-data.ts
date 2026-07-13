@@ -1,0 +1,43 @@
+export type Difficulty = "BASIC" | "ADVANCED" | "EXPERT" | "MASTER" | "Re:MASTER";
+export type Song = { id: string; title: string; artist: string; level: string; difficulty?: Difficulty; type?: string; version?: string; bpm?: number; imageUrl?: string };
+export type Result = { songId: string; player: 1 | 2; action: "ban" | "pick"; eventId?: string };
+export type Phase = { player: 1 | 2; action: "ban" | "pick" };
+export type MatchState = { event: string; round: string; logoUrl?: string; player1: string; player2: string; player1Bans: number; player2Bans: number; player1Picks: number; player2Picks: number; firstBanPlayer: 1 | 2; firstPickPlayer: 1 | 2; updatedAt: number; phase: number; results: Result[]; undoneResults: Result[]; songs: Song[] };
+export const DEFAULT_LOGO_URL = "/default-tournament-logo.png";
+
+export const SONGS: Song[] = [
+  { id: "nightfall", title: "Nightfall", artist: "NOMA", level: "14+", type: "DX" },
+  { id: "quantum-drive", title: "Quantum Drive", artist: "Kobaryo", level: "14", type: "STD" },
+  { id: "heavens-gate", title: "Heaven's Gate", artist: "M2U", level: "13+", type: "DX" },
+  { id: "last-samurai", title: "Last Samurai", artist: "Laur", level: "14+", type: "DX" },
+  { id: "sunrise-echo", title: "Sunrise Echo", artist: "xi", level: "14", type: "STD" },
+  { id: "prism-spiral", title: "Prism Spiral", artist: "t+pazolite", level: "13+", type: "DX" },
+  { id: "azure-vortex", title: "Azure Vortex", artist: "USAO", level: "14+", type: "DX" },
+  { id: "fireworks", title: "Fireworks", artist: "REDALiCE", level: "14", type: "STD" },
+];
+
+export function buildPhases(match: Pick<MatchState, "player1Bans" | "player2Bans" | "player1Picks" | "player2Picks" | "firstBanPlayer" | "firstPickPlayer">): Phase[] {
+  const phases: Phase[] = [];
+  const appendRounds = (action: Phase["action"], player1Count: number, player2Count: number, firstPlayer: 1 | 2) => {
+    const order: Array<1 | 2> = firstPlayer === 1 ? [1, 2] : [2, 1];
+    for (let round = 0; round < Math.max(player1Count, player2Count); round += 1) {
+      for (const player of order) {
+        if (round < (player === 1 ? player1Count : player2Count)) phases.push({ player, action });
+      }
+    }
+  };
+  appendRounds("ban", match.player1Bans, match.player2Bans, match.firstBanPlayer);
+  appendRounds("pick", match.player1Picks, match.player2Picks, match.firstPickPlayer);
+  return phases;
+}
+
+export const DEFAULT_MATCH: MatchState = { event: "MAIMAI SHOWDOWN 2026", round: "UPPER BRACKET · QUARTERFINAL", logoUrl: "", player1: "RIN", player2: "KAI", player1Bans: 2, player2Bans: 1, player1Picks: 1, player2Picks: 1, firstBanPlayer: 1, firstPickPlayer: 1, updatedAt: 0, phase: 0, results: [], undoneResults: [], songs: SONGS };
+
+export function normalizeMatch(value: Partial<MatchState>): MatchState {
+  const songs = Array.isArray(value.songs) && value.songs.length ? value.songs.map((song) => ({ ...song, id: String(song.id) })) : SONGS;
+  const ids = new Set(songs.map((song) => song.id));
+  const normalizeResults = (results: Result[] | undefined) => Array.isArray(results) ? results.map((r) => ({ ...r, songId: String(r.songId) })).filter((r) => ids.has(r.songId)) : [];
+  const normalized = { ...DEFAULT_MATCH, ...value, firstBanPlayer: value.firstBanPlayer === 2 ? 2 as const : 1 as const, firstPickPlayer: value.firstPickPlayer === 2 ? 2 as const : 1 as const, updatedAt: Number(value.updatedAt) || 0, songs, results: normalizeResults(value.results), undoneResults: normalizeResults(value.undoneResults) };
+  const phaseCount = buildPhases(normalized).length;
+  return { ...normalized, phase: Math.min(normalized.phase, phaseCount), results: normalized.results.slice(0, phaseCount), undoneResults: normalized.undoneResults.slice(0, phaseCount) };
+}
