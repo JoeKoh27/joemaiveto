@@ -5,7 +5,9 @@ import CountdownRing from "./countdown-ring";
 import { DEFAULT_LOGO_URL, DEFAULT_MATCH, buildPhases, getTimerRemaining, normalizeMatch, type MatchState, type OverlayTheme, type Result, type Song } from "./veto-data";
 
 const STORAGE_KEY = "maimai-veto-state-v2";
+const OPERATOR_THEME_KEY = "maimai-veto-operator-theme";
 const makeEventId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+const difficultyClass = (difficulty: string) => `difficulty-${difficulty.toLowerCase().replace(":", "")}`;
 
 function Cover({ index, song }: { index: number; song: Song }) {
   return <span className={`cover cover-${(index % 8) + 1}`} aria-hidden="true">{song.imageUrl && <img src={song.imageUrl} alt="" />}<i /><b /></span>;
@@ -35,10 +37,12 @@ export default function Home() {
   const [logoUploading, setLogoUploading] = useState(false);
   const [logoError, setLogoError] = useState("");
   const [clockNow, setClockNow] = useState(() => Date.now());
+  const [operatorDark, setOperatorDark] = useState(false);
 
   useEffect(() => {
     const local = loadState();
-    queueMicrotask(() => setMatch(local));
+    const savedOperatorTheme = localStorage.getItem(OPERATOR_THEME_KEY);
+    queueMicrotask(() => { setMatch(local); setOperatorDark(savedOperatorTheme === "dark"); });
     fetch("/api/state", { cache: "no-store" }).then((r) => r.ok ? r.json() : null).then((state) => {
       if (state) setMatch((current) => { const incoming = normalizeMatch(state); return incoming.updatedAt >= current.updatedAt ? incoming : current; });
     }).catch(() => {}).finally(() => setReady(true));
@@ -72,6 +76,8 @@ export default function Home() {
 
   const selected = match.songs.find((song) => song.id === selectedId) ?? null;
   const resultBySong = useMemo(() => new Map(match.results.filter((r) => !r.skipped).map((r) => [r.songId, r])), [match.results]);
+  const rouletteEligible = useMemo(() => match.songs.filter((song) => !resultBySong.has(song.id)), [match.songs, resultBySong]);
+  const rouletteWeightTotal = useMemo(() => rouletteEligible.reduce((total, song) => total + Math.max(0, song.rouletteWeight ?? 1), 0), [rouletteEligible]);
   const selectable = (id: string) => match.roundStarted && Boolean(phase) && !resultBySong.has(id);
 
   function startRound() {
@@ -105,7 +111,7 @@ export default function Home() {
     setMatch((m) => {
       const result = m.results.at(-1);
       if (!result) return m;
-      return { ...m, phase: Math.max(0, m.phase - 1), roundStarted: true, overlayMode: "pool", phaseStartedAt: Date.now(), results: m.results.slice(0, -1), undoneResults: [...m.undoneResults, result] };
+      return { ...m, phase: Math.max(0, m.phase - 1), roundStarted: true, overlayMode: "pool", phaseStartedAt: Date.now(), rouletteStartedAt: 0, rouletteRunId: "", rouletteWinnerId: "", rouletteSequence: [], results: m.results.slice(0, -1), undoneResults: [...m.undoneResults, result] };
     });
     setSelectedId(null);
   }
@@ -114,13 +120,13 @@ export default function Home() {
     setMatch((m) => {
       const result = m.undoneResults.at(-1);
       if (!result || m.phase >= buildPhases(m).length) return m;
-      return { ...m, phase: m.phase + 1, roundStarted: true, overlayMode: "pool", phaseStartedAt: Date.now(), results: [...m.results, { ...result, eventId: makeEventId() }], undoneResults: m.undoneResults.slice(0, -1) };
+      return { ...m, phase: m.phase + 1, roundStarted: true, overlayMode: "pool", phaseStartedAt: Date.now(), rouletteStartedAt: 0, rouletteRunId: "", rouletteWinnerId: "", rouletteSequence: [], results: [...m.results, { ...result, eventId: makeEventId() }], undoneResults: m.undoneResults.slice(0, -1) };
     });
     setSelectedId(null);
   }
 
   function reset() {
-    setMatch((m) => ({ ...m, phase: 0, roundStarted: false, overlayMode: "pool", phaseStartedAt: 0, results: [], undoneResults: [] }));
+    setMatch((m) => ({ ...m, phase: 0, roundStarted: false, overlayMode: "pool", phaseStartedAt: 0, rouletteStartedAt: 0, rouletteRunId: "", rouletteWinnerId: "", rouletteSequence: [], results: [], undoneResults: [] }));
     setSelectedId(null);
   }
 
@@ -129,28 +135,53 @@ export default function Home() {
     setMatch((m) => ({ ...m, overlayMode: m.overlayMode === "results" ? "pool" : "results" }));
   }
 
+  function runRoulette() {
+    if (phase || match.phase < phases.length) return;
+    setMatch((current) => {
+      const used = new Set(current.results.filter((result) => !result.skipped).map((result) => result.songId));
+      const eligible = current.songs.filter((song) => !used.has(song.id));
+      if (!eligible.length) return current;
+      const weights = eligible.map((song) => Math.max(0, song.rouletteWeight ?? 1));
+      const total = weights.reduce((sum, weight) => sum + weight, 0);
+      const choose = () => {
+        if (total <= 0) return eligible[Math.floor(Math.random() * eligible.length)];
+        let roll = Math.random() * total;
+        for (let index = 0; index < eligible.length; index += 1) {
+          roll -= weights[index];
+          if (roll <= 0) return eligible[index];
+        }
+        return eligible.at(-1)!;
+      };
+      const winner = choose();
+      const sequence = Array.from({ length: 48 }, () => choose().id);
+      sequence[sequence.length - 8] = winner.id;
+      const now = Date.now();
+      return { ...current, overlayMode: "roulette", rouletteStartedAt: now, rouletteRunId: makeEventId(), rouletteWinnerId: winner.id, rouletteSequence: sequence };
+    });
+  }
+
   function saveMatchSetup() {
     setMatch((m) => ({ ...m, roundStarted: false, overlayMode: "pool", phaseStartedAt: 0 }));
     setSelectedId(null);
     setEditing(false);
   }
 
-  function updateSong(id: string, field: keyof Song, value: string) {
+  function updateSong(id: string, field: keyof Song, value: string | number) {
     setMatch((m) => ({ ...m, songs: m.songs.map((song) => song.id === id ? { ...song, [field]: value } : song) }));
   }
 
   function removeSong(id: string) {
-    setMatch((m) => ({ ...m, songs: m.songs.filter((song) => song.id !== id), results: m.results.filter((r) => r.songId !== id), undoneResults: m.undoneResults.filter((r) => r.songId !== id) }));
+    setMatch((m) => ({ ...m, overlayMode: "pool", rouletteStartedAt: 0, rouletteRunId: "", rouletteWinnerId: "", rouletteSequence: [], songs: m.songs.filter((song) => song.id !== id), results: m.results.filter((r) => r.songId !== id), undoneResults: m.undoneResults.filter((r) => r.songId !== id) }));
     if (selectedId === id) setSelectedId(null);
   }
 
   function addSong(song: Song) {
-    setMatch((m) => m.songs.some((item) => item.id === song.id) ? m : { ...m, songs: [...m.songs, song] });
+    setMatch((m) => m.songs.some((item) => item.id === song.id) ? m : { ...m, songs: [...m.songs, { ...song, rouletteWeight: song.rouletteWeight ?? 1 }] });
   }
 
   function addBlankSong() {
     const id = `custom:${Date.now()}`;
-    addSong({ id, title: "New song", artist: "Artist", level: "14", difficulty: "MASTER", type: "DX" });
+    addSong({ id, title: "New song", artist: "Artist", level: "14", difficulty: "MASTER", type: "DX", rouletteWeight: 1 });
   }
 
   async function importYaml(file: File) {
@@ -168,7 +199,7 @@ export default function Home() {
       const response = await fetch("/api/catalog", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ entries }) });
       const data = await response.json();
       if (!response.ok || !data.songs?.length) throw new Error(data.error || "None of the playlist songs could be matched.");
-      setMatch((m) => ({ ...m, songs: data.songs, phase: 0, roundStarted: false, overlayMode: "pool", phaseStartedAt: 0, results: [], undoneResults: [] }));
+      setMatch((m) => ({ ...m, songs: data.songs.map((song: Song) => ({ ...song, rouletteWeight: song.rouletteWeight ?? 1 })), phase: 0, roundStarted: false, overlayMode: "pool", phaseStartedAt: 0, rouletteStartedAt: 0, rouletteRunId: "", rouletteWinnerId: "", rouletteSequence: [], results: [], undoneResults: [] }));
       setSelectedId(null);
       setYamlMessage(`Imported ${data.songs.length} song${data.songs.length === 1 ? "" : "s"}${data.missing?.length ? ` · ${data.missing.length} not found` : ""}.`);
     } catch (error) {
@@ -180,17 +211,17 @@ export default function Home() {
   }
 
   function updateFormat(field: "player1Bans" | "player2Bans" | "player1Picks" | "player2Picks", value: number) {
-    setMatch((m) => ({ ...m, [field]: Math.max(0, Math.min(6, value)), phase: 0, roundStarted: false, overlayMode: "pool", phaseStartedAt: 0, results: [], undoneResults: [] }));
+    setMatch((m) => ({ ...m, [field]: Math.max(0, Math.min(6, value)), phase: 0, roundStarted: false, overlayMode: "pool", phaseStartedAt: 0, rouletteStartedAt: 0, rouletteRunId: "", rouletteWinnerId: "", rouletteSequence: [], results: [], undoneResults: [] }));
     setSelectedId(null);
   }
 
   function updateFirstPlayer(field: "firstBanPlayer" | "firstPickPlayer", value: 1 | 2) {
-    setMatch((m) => ({ ...m, [field]: value, phase: 0, roundStarted: false, overlayMode: "pool", phaseStartedAt: 0, results: [], undoneResults: [] }));
+    setMatch((m) => ({ ...m, [field]: value, phase: 0, roundStarted: false, overlayMode: "pool", phaseStartedAt: 0, rouletteStartedAt: 0, rouletteRunId: "", rouletteWinnerId: "", rouletteSequence: [], results: [], undoneResults: [] }));
     setSelectedId(null);
   }
 
   function updateNoBan(noBan: boolean) {
-    setMatch((current) => ({ ...current, noBan, phase: 0, roundStarted: false, overlayMode: "pool", phaseStartedAt: 0, results: [], undoneResults: [] }));
+    setMatch((current) => ({ ...current, noBan, phase: 0, roundStarted: false, overlayMode: "pool", phaseStartedAt: 0, rouletteStartedAt: 0, rouletteRunId: "", rouletteWinnerId: "", rouletteSequence: [], results: [], undoneResults: [] }));
     setSelectedId(null);
   }
 
@@ -236,15 +267,22 @@ export default function Home() {
     window.setTimeout(() => setCopied(false), 1800);
   }
 
+  function toggleOperatorTheme() {
+    const next = !operatorDark;
+    setOperatorDark(next);
+    localStorage.setItem(OPERATOR_THEME_KEY, next ? "dark" : "light");
+    setConfigMenuOpen(false);
+  }
+
   const playerName = phase?.player === 1 ? match.player1 : match.player2;
   const timerRemaining = getTimerRemaining(match, phase, clockNow);
   const timerDuration = phase?.action === "ban" ? match.banTimerSeconds : match.pickTimerSeconds;
 
   return (
-    <main className="operator-shell">
+    <main className={`operator-shell${operatorDark ? " operator-dark" : ""}`}>
       <header className="topbar">
         <div className="brand-lockup"><span className="brand-disc has-image"><img src={match.logoUrl || DEFAULT_LOGO_URL} alt={`${match.event} logo`} /></span><div><h1>{match.event}</h1><p>{match.round}</p></div></div>
-        <nav aria-label="Tournament tools"><button className="active">◉ <span>Veto desk</span></button><button onClick={() => setPoolEditing(true)}>♫ <span>Edit pool</span></button><button onClick={() => setEditing(true)}>⚙ <span>Match setup</span></button><button className="round-start-nav" disabled={match.roundStarted || !phase} onClick={startRound}>{match.roundStarted ? "●" : "▶"} <span>{match.roundStarted ? "Round live" : "Start round"}</span></button></nav>
+        <nav aria-label="Tournament tools"><button className="active">◉ <span>Veto desk</span></button><button onClick={() => setPoolEditing(true)}>♫ <span>Edit pool</span></button><button onClick={() => setEditing(true)}>⚙ <span>Match setup</span></button><button className="round-start-nav" disabled={match.roundStarted || !phase} onClick={startRound}>{match.roundStarted ? "●" : "▶"} <span>{match.roundStarted ? "Round live" : "Start round"}</span></button><button className="operator-theme-toggle" aria-pressed={operatorDark} onClick={toggleOperatorTheme}>{operatorDark ? "☀" : "◐"}<span>{operatorDark ? "Light mode" : "Dark mode"}</span></button></nav>
         <div className="obs-card"><span><small>OBS OVERLAY</small><b><i /> LIVE</b></span><div><button onClick={copyOverlay}>{copied ? "COPIED!" : "COPY URL"}</button><a href="/overlay" target="_blank" rel="noreferrer">OPEN OUTPUT ↗</a></div></div>
         <div className={`config-menu${configMenuOpen ? " open" : ""}`}>
           <button className="config-menu-toggle" type="button" aria-expanded={configMenuOpen} aria-controls="mobile-config-menu" aria-label={`${configMenuOpen ? "Close" : "Open"} configuration menu`} onClick={() => setConfigMenuOpen((open) => !open)}><span aria-hidden="true">{configMenuOpen ? "×" : "☰"}</span><small>CONFIG</small></button>
@@ -253,6 +291,7 @@ export default function Home() {
             <button role="menuitem" onClick={() => { setPoolEditing(true); setConfigMenuOpen(false); }}><span>♫</span><b>Edit pool</b></button>
             <button role="menuitem" onClick={() => { setEditing(true); setConfigMenuOpen(false); }}><span>⚙</span><b>Match setup</b></button>
             <button className="round-start-menu" role="menuitem" disabled={match.roundStarted || !phase} onClick={startRound}><span>{match.roundStarted ? "●" : "▶"}</span><b>{match.roundStarted ? "Round live" : "Start round"}</b></button>
+            <button className="operator-theme-toggle-menu" role="menuitemcheckbox" aria-checked={operatorDark} onClick={toggleOperatorTheme}><span>{operatorDark ? "☀" : "◐"}</span><b>{operatorDark ? "Light mode" : "Dark mode"}</b></button>
           </div>
         </div>
       </header>
@@ -265,7 +304,7 @@ export default function Home() {
 
       <section className="phase-row">
         <div><span className="phase-icon">◎</span><div><h2>{phase ? match.roundStarted ? `${playerName} — ${phase.action.toUpperCase()} 1 SONG` : "ROUND READY" : "VETO COMPLETE"}</h2><p>{phase ? match.roundStarted ? `Select one song to ${phase.action} from the pool.` : "Use Start Round in the operator menu when both players are ready." : "The veto is complete. Send the selected results to OBS when ready."}</p></div></div>
-        <div className="phase-controls">{phase && !match.roundStarted && <span className="round-waiting-status">◷ WAITING FOR START</span>}{timerRemaining !== null && <CountdownRing remaining={timerRemaining} duration={timerDuration} label={`${phase?.action.toUpperCase()} TIMER`} />}{match.roundStarted && phase?.action === "ban" && <button className="skip-ban-button" onClick={skipCurrentBan}>NO BAN</button>}{phase ? <button className="confirm-main" disabled={!match.roundStarted || !selected} onClick={confirmAction}>{!match.roundStarted ? "ROUND NOT STARTED" : selected ? `CONFIRM ${phase.action.toUpperCase()}` : `SELECT A SONG TO ${phase.action.toUpperCase()}`} <span>→</span></button> : <><button className="confirm-main results-toggle" onClick={toggleResultsOverlay}>{match.overlayMode === "results" ? "SHOW FULL POOL ON OBS" : "SHOW RESULTS ON OBS"} <span>→</span></button><button className="new-veto-button" onClick={reset}>NEW VETO ↻</button></>}</div>
+        <div className="phase-controls">{phase && !match.roundStarted && <span className="round-waiting-status">◷ WAITING FOR START</span>}{timerRemaining !== null && <CountdownRing remaining={timerRemaining} duration={timerDuration} label={`${phase?.action.toUpperCase()} TIMER`} />}{match.roundStarted && phase?.action === "ban" && <button className="skip-ban-button" onClick={skipCurrentBan}>NO BAN</button>}{phase ? <button className="confirm-main" disabled={!match.roundStarted || !selected} onClick={confirmAction}>{!match.roundStarted ? "ROUND NOT STARTED" : selected ? `CONFIRM ${phase.action.toUpperCase()}` : `SELECT A SONG TO ${phase.action.toUpperCase()}`} <span>→</span></button> : <><button className="roulette-button" disabled={!rouletteEligible.length} onClick={runRoulette}>{match.rouletteWinnerId ? "SPIN ROULETTE AGAIN" : "RANDOM SONG ROULETTE"} <span>◆</span></button><button className="confirm-main results-toggle" onClick={toggleResultsOverlay}>{match.overlayMode === "results" ? "SHOW FULL POOL ON OBS" : "SHOW RESULTS ON OBS"} <span>→</span></button><button className="new-veto-button" onClick={reset}>NEW VETO ↻</button></>}</div>
       </section>
 
       <section className="song-grid" aria-label="Tournament song pool">
@@ -274,7 +313,7 @@ export default function Home() {
           const selectedNow = selectedId === song.id;
           return <button key={song.id} disabled={!selectable(song.id)} onClick={() => setSelectedId(selectedNow ? null : song.id)} className={`song-card ${selectedNow ? "selected" : ""} ${result?.action ?? "available"}`} aria-pressed={selectedNow}>
             <Cover index={index} song={song} />
-            <span className="song-copy"><strong>{song.title}</strong><small>{song.artist}</small><em>{song.difficulty ?? "MASTER"} {song.level} · {song.type ?? "DX"}</em></span>
+            <span className="song-copy"><strong>{song.title}</strong><small>{song.artist}</small><em className={difficultyClass(song.difficulty ?? "MASTER")}>{song.difficulty ?? "MASTER"} {song.level} · {song.type ?? "DX"}</em></span>
             <span className="song-status">{selectedNow ? "✓ Selected" : result ? `${result.action === "ban" ? "⊘" : "★"} ${result.action === "ban" ? "Banned" : "Picked"}` : "● Available"}</span>
           </button>;
         })}
@@ -311,13 +350,14 @@ export default function Home() {
       {poolEditing && <div className="modal-backdrop pool-backdrop" onMouseDown={() => setPoolEditing(false)}><section className="pool-editor" role="dialog" aria-modal="true" aria-labelledby="pool-title" onMouseDown={(e) => e.stopPropagation()}>
         <header><div><p>SONG POOL</p><h3 id="pool-title">Build the tournament pool</h3><small>{match.songs.length} songs · changes save automatically</small></div><button aria-label="Close song pool editor" onClick={() => setPoolEditing(false)}>×</button></header>
         <div className="pool-editor-body">
-          <div className="current-pool"><div className="editor-section-title"><b>CURRENT POOL</b><div><input ref={yamlInput} className="yaml-file-input" type="file" accept=".yaml,.yml,text/yaml,application/yaml" aria-label="Import arcade-songs YAML playlist" onChange={(event) => { const file = event.target.files?.[0]; if (file) importYaml(file); }} /><button className="yaml-import-button" onClick={() => yamlInput.current?.click()} disabled={yamlImporting}>{yamlImporting ? "IMPORTING…" : "⇧ IMPORT YAML"}</button><button onClick={addBlankSong}>＋ ADD CUSTOM</button></div></div>{yamlMessage && <p className="yaml-import-message" role="status">{yamlMessage}</p>}<div className="pool-rows">{match.songs.map((song) => <div className="pool-row" key={song.id}>
+          <div className="current-pool"><div className="editor-section-title"><div><b>CURRENT POOL</b><small>Roulette percentages are normalized across songs still available after veto.</small></div><div><input ref={yamlInput} className="yaml-file-input" type="file" accept=".yaml,.yml,text/yaml,application/yaml" aria-label="Import arcade-songs YAML playlist" onChange={(event) => { const file = event.target.files?.[0]; if (file) importYaml(file); }} /><button className="yaml-import-button" onClick={() => yamlInput.current?.click()} disabled={yamlImporting}>{yamlImporting ? "IMPORTING…" : "⇧ IMPORT YAML"}</button><button onClick={addBlankSong}>＋ ADD CUSTOM</button></div></div>{yamlMessage && <p className="yaml-import-message" role="status">{yamlMessage}</p>}<div className="pool-rows">{match.songs.map((song) => <div className="pool-row" key={song.id}>
             {song.imageUrl ? <img src={song.imageUrl} alt="" /> : <span className="mini-cover">♫</span>}
             <input aria-label={`Title for ${song.title}`} value={song.title} onChange={(e) => updateSong(song.id, "title", e.target.value)} />
             <input aria-label={`Artist for ${song.title}`} value={song.artist} onChange={(e) => updateSong(song.id, "artist", e.target.value)} />
             <input className="level-input" aria-label={`Level for ${song.title}`} value={song.level} onChange={(e) => updateSong(song.id, "level", e.target.value)} />
             <select className="difficulty-input" aria-label={`Difficulty for ${song.title}`} value={song.difficulty ?? "MASTER"} onChange={(e) => updateSong(song.id, "difficulty", e.target.value)}><option>BASIC</option><option>ADVANCED</option><option>EXPERT</option><option>MASTER</option><option>Re:MASTER</option></select>
             <select aria-label={`Chart type for ${song.title}`} value={song.type ?? "DX"} onChange={(e) => updateSong(song.id, "type", e.target.value)}><option>DX</option><option>STD</option></select>
+            <label className="roulette-weight"><span>ROULETTE %</span><input type="number" min="0" max="100" step="0.1" aria-label={`Roulette percentage weight for ${song.title}`} value={song.rouletteWeight ?? 1} onChange={(e) => updateSong(song.id, "rouletteWeight", Math.max(0, Math.min(100, Number(e.target.value))))} /><small>{rouletteEligible.some((eligible) => eligible.id === song.id) ? `${rouletteWeightTotal > 0 ? (((song.rouletteWeight ?? 1) / rouletteWeightTotal) * 100).toFixed(1) : (100 / Math.max(1, rouletteEligible.length)).toFixed(1)}% actual` : "Not eligible"}</small></label>
             <button className="remove-song" aria-label={`Remove ${song.title}`} onClick={() => removeSong(song.id)}>×</button>
           </div>)}</div></div>
           <aside className="catalog-panel"><div className="catalog-brand"><span>↗</span><div><b>IMPORT FROM ARCADE-SONGS</b><small>maimai song & chart database</small></div></div><label className="catalog-search"><span>⌕</span><input value={catalogQuery} onChange={(e) => setCatalogQuery(e.target.value)} placeholder="Search title or artist…" autoFocus /></label>

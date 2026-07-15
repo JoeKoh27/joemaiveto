@@ -1,10 +1,10 @@
 export type Difficulty = "BASIC" | "ADVANCED" | "EXPERT" | "MASTER" | "Re:MASTER";
 export type OverlayTheme = "purple" | "blue" | "cyan" | "red" | "orange" | "dark";
-export type OverlayMode = "pool" | "results";
-export type Song = { id: string; title: string; artist: string; level: string; difficulty?: Difficulty; type?: string; version?: string; bpm?: number; imageUrl?: string };
+export type OverlayMode = "pool" | "results" | "roulette";
+export type Song = { id: string; title: string; artist: string; level: string; difficulty?: Difficulty; type?: string; version?: string; bpm?: number; imageUrl?: string; rouletteWeight?: number };
 export type Result = { songId: string; player: 1 | 2; action: "ban" | "pick"; eventId?: string; skipped?: boolean };
 export type Phase = { player: 1 | 2; action: "ban" | "pick" };
-export type MatchState = { event: string; round: string; logoUrl?: string; player1: string; player2: string; noBan: boolean; player1Bans: number; player2Bans: number; player1Picks: number; player2Picks: number; firstBanPlayer: 1 | 2; firstPickPlayer: 1 | 2; timerEnabled: boolean; banTimerSeconds: number; pickTimerSeconds: number; overlayTheme: OverlayTheme; overlayMode: OverlayMode; roundStarted: boolean; phaseStartedAt: number; updatedAt: number; phase: number; results: Result[]; undoneResults: Result[]; songs: Song[] };
+export type MatchState = { event: string; round: string; logoUrl?: string; player1: string; player2: string; noBan: boolean; player1Bans: number; player2Bans: number; player1Picks: number; player2Picks: number; firstBanPlayer: 1 | 2; firstPickPlayer: 1 | 2; timerEnabled: boolean; banTimerSeconds: number; pickTimerSeconds: number; overlayTheme: OverlayTheme; overlayMode: OverlayMode; roundStarted: boolean; phaseStartedAt: number; rouletteStartedAt: number; rouletteRunId: string; rouletteWinnerId: string; rouletteSequence: string[]; updatedAt: number; phase: number; results: Result[]; undoneResults: Result[]; songs: Song[] };
 export const DEFAULT_LOGO_URL = "/default-tournament-logo.png";
 
 export const SONGS: Song[] = [
@@ -33,15 +33,18 @@ export function buildPhases(match: Pick<MatchState, "noBan" | "player1Bans" | "p
   return phases;
 }
 
-export const DEFAULT_MATCH: MatchState = { event: "MAIMAI SHOWDOWN 2026", round: "UPPER BRACKET · QUARTERFINAL", logoUrl: "", player1: "RIN", player2: "KAI", noBan: false, player1Bans: 2, player2Bans: 1, player1Picks: 1, player2Picks: 1, firstBanPlayer: 1, firstPickPlayer: 1, timerEnabled: false, banTimerSeconds: 60, pickTimerSeconds: 60, overlayTheme: "purple", overlayMode: "pool", roundStarted: false, phaseStartedAt: 0, updatedAt: 0, phase: 0, results: [], undoneResults: [], songs: SONGS };
+export const DEFAULT_MATCH: MatchState = { event: "MAIMAI SHOWDOWN 2026", round: "UPPER BRACKET · QUARTERFINAL", logoUrl: "", player1: "RIN", player2: "KAI", noBan: false, player1Bans: 2, player2Bans: 1, player1Picks: 1, player2Picks: 1, firstBanPlayer: 1, firstPickPlayer: 1, timerEnabled: false, banTimerSeconds: 60, pickTimerSeconds: 60, overlayTheme: "purple", overlayMode: "pool", roundStarted: false, phaseStartedAt: 0, rouletteStartedAt: 0, rouletteRunId: "", rouletteWinnerId: "", rouletteSequence: [], updatedAt: 0, phase: 0, results: [], undoneResults: [], songs: SONGS };
 
 export function normalizeMatch(value: Partial<MatchState>): MatchState {
-  const songs = Array.isArray(value.songs) && value.songs.length ? value.songs.map((song) => ({ ...song, id: String(song.id) })) : SONGS;
+  const songs = Array.isArray(value.songs) && value.songs.length ? value.songs.map((song) => ({ ...song, id: String(song.id), rouletteWeight: Math.max(0, Math.min(100, Number(song.rouletteWeight ?? 1))) })) : SONGS.map((song) => ({ ...song, rouletteWeight: 1 }));
   const ids = new Set(songs.map((song) => song.id));
   const normalizeResults = (results: Result[] | undefined) => Array.isArray(results) ? results.map((r) => ({ ...r, songId: r.skipped ? "" : String(r.songId) })).filter((r) => r.skipped ? r.action === "ban" : ids.has(r.songId)) : [];
   const clampTimer = (seconds: unknown, fallback: number) => Math.max(5, Math.min(600, Number(seconds) || fallback));
   const themes: OverlayTheme[] = ["purple", "blue", "cyan", "red", "orange", "dark"];
-  const normalized = { ...DEFAULT_MATCH, ...value, noBan: value.noBan === true, firstBanPlayer: value.firstBanPlayer === 2 ? 2 as const : 1 as const, firstPickPlayer: value.firstPickPlayer === 2 ? 2 as const : 1 as const, timerEnabled: value.timerEnabled === true, banTimerSeconds: clampTimer(value.banTimerSeconds, DEFAULT_MATCH.banTimerSeconds), pickTimerSeconds: clampTimer(value.pickTimerSeconds, DEFAULT_MATCH.pickTimerSeconds), overlayTheme: themes.includes(value.overlayTheme as OverlayTheme) ? value.overlayTheme as OverlayTheme : DEFAULT_MATCH.overlayTheme, overlayMode: value.overlayMode === "results" ? "results" as const : "pool" as const, roundStarted: value.roundStarted === true, phaseStartedAt: Number(value.phaseStartedAt) || 0, updatedAt: Number(value.updatedAt) || 0, songs, results: normalizeResults(value.results), undoneResults: normalizeResults(value.undoneResults) };
+  const overlayModes: OverlayMode[] = ["pool", "results", "roulette"];
+  const rouletteWinnerId = ids.has(String(value.rouletteWinnerId ?? "")) ? String(value.rouletteWinnerId) : "";
+  const rouletteSequence = Array.isArray(value.rouletteSequence) ? value.rouletteSequence.map(String).filter((id) => ids.has(id)).slice(-48) : [];
+  const normalized = { ...DEFAULT_MATCH, ...value, noBan: value.noBan === true, firstBanPlayer: value.firstBanPlayer === 2 ? 2 as const : 1 as const, firstPickPlayer: value.firstPickPlayer === 2 ? 2 as const : 1 as const, timerEnabled: value.timerEnabled === true, banTimerSeconds: clampTimer(value.banTimerSeconds, DEFAULT_MATCH.banTimerSeconds), pickTimerSeconds: clampTimer(value.pickTimerSeconds, DEFAULT_MATCH.pickTimerSeconds), overlayTheme: themes.includes(value.overlayTheme as OverlayTheme) ? value.overlayTheme as OverlayTheme : DEFAULT_MATCH.overlayTheme, overlayMode: overlayModes.includes(value.overlayMode as OverlayMode) ? value.overlayMode as OverlayMode : DEFAULT_MATCH.overlayMode, roundStarted: value.roundStarted === true, phaseStartedAt: Number(value.phaseStartedAt) || 0, rouletteStartedAt: Number(value.rouletteStartedAt) || 0, rouletteRunId: String(value.rouletteRunId ?? ""), rouletteWinnerId, rouletteSequence, updatedAt: Number(value.updatedAt) || 0, songs, results: normalizeResults(value.results), undoneResults: normalizeResults(value.undoneResults) };
   const phaseCount = buildPhases(normalized).length;
   return { ...normalized, phase: Math.min(normalized.phase, phaseCount), results: normalized.results.slice(0, phaseCount), undoneResults: normalized.undoneResults.slice(0, phaseCount) };
 }
