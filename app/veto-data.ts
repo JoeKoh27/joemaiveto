@@ -1,7 +1,7 @@
-export type Difficulty = "BASIC" | "ADVANCED" | "EXPERT" | "MASTER" | "Re:MASTER";
+export type Difficulty = "BASIC" | "ADVANCED" | "EXPERT" | "MASTER" | "Re:MASTER" | "UNKNOWN";
 export type OverlayTheme = "purple" | "blue" | "cyan" | "red" | "orange" | "dark";
 export type OverlayMode = "pool" | "results" | "roulette";
-export type Song = { id: string; title: string; artist: string; level: string; difficulty?: Difficulty; type?: string; version?: string; bpm?: number; imageUrl?: string; rouletteWeight?: number };
+export type Song = { id: string; title: string; artist: string; level: string; difficulty?: Difficulty; type?: string; version?: string; bpm?: number; imageUrl?: string; rouletteWeight?: number; intentionalBlankTitle?: boolean };
 export type Result = { songId: string; player: 1 | 2; action: "ban" | "pick"; eventId?: string; skipped?: boolean };
 export type Phase = { player: 1 | 2; action: "ban" | "pick" };
 export type MatchState = { event: string; round: string; logoUrl?: string; player1: string; player2: string; noBan: boolean; player1Bans: number; player2Bans: number; player1Picks: number; player2Picks: number; firstBanPlayer: 1 | 2; firstPickPlayer: 1 | 2; timerEnabled: boolean; banTimerSeconds: number; pickTimerSeconds: number; overlayTheme: OverlayTheme; overlayMode: OverlayMode; roundStarted: boolean; phaseStartedAt: number; rouletteStartedAt: number; rouletteRunId: string; rouletteWinnerId: string; rouletteSequence: string[]; updatedAt: number; phase: number; results: Result[]; undoneResults: Result[]; songs: Song[] };
