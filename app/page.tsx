@@ -6,8 +6,47 @@ import { DEFAULT_LOGO_URL, DEFAULT_MATCH, buildPhases, getTimerRemaining, normal
 
 const STORAGE_KEY = "maimai-veto-state-v2";
 const OPERATOR_THEME_KEY = "maimai-veto-operator-theme";
+const CATALOG_SNAPSHOT_KEY = "maimai-arcade-songs-snapshot-v1";
+const CATALOG_SNAPSHOT_FORMAT = "maimai-arcade-songs-snapshot";
+const INTENTIONAL_BLANK_TITLE_COVER = "577544f0f2dc0f385f067b83abd178eb48e497e958bb9ba88d9a5fb14726e02e.png";
 const makeEventId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 const difficultyClass = (difficulty: string) => `difficulty-${difficulty.toLowerCase().replace(":", "")}`;
+
+type CatalogSnapshot = { format: typeof CATALOG_SNAPSHOT_FORMAT; version: 1; createdAt: string; source?: string; songs: Song[] };
+type PlaylistEntry = { title: string; type: string; difficulty: string };
+
+const normalizeCatalogValue = (value: string | undefined) => (value ?? "").normalize("NFKC").trim().toLocaleLowerCase();
+
+function parseCatalogSnapshot(value: unknown): CatalogSnapshot {
+  if (!value || typeof value !== "object") throw new Error("This file is not a valid arcade-songs snapshot.");
+  const candidate = value as Partial<CatalogSnapshot>;
+  if (candidate.format !== CATALOG_SNAPSHOT_FORMAT || candidate.version !== 1 || !Array.isArray(candidate.songs)) throw new Error("This snapshot format is not supported.");
+  if (!candidate.songs.length || candidate.songs.length > 20000) throw new Error("The snapshot does not contain a valid chart catalog.");
+  const difficulties = new Set(["BASIC", "ADVANCED", "EXPERT", "MASTER", "Re:MASTER", "UNKNOWN"]);
+  const textOrUnknown = (field: unknown) => typeof field === "string" && field.trim() ? field : "Unknown";
+  const songs = candidate.songs.map((item, index) => {
+    if (!item || typeof item !== "object") throw new Error(`Snapshot chart ${index + 1} is invalid.`);
+    const song = item as Song;
+    const difficulty = difficulties.has(song.difficulty ?? "UNKNOWN") ? song.difficulty ?? "UNKNOWN" : "UNKNOWN";
+    const intentionalBlankTitle = song.intentionalBlankTitle === true || (song.artist === "x0o0x_" && typeof song.imageUrl === "string" && song.imageUrl.endsWith(INTENTIONAL_BLANK_TITLE_COVER));
+    return { id: typeof song.id === "string" && song.id.trim() ? song.id : `snapshot:unknown:${index + 1}`, title: intentionalBlankTitle ? "" : textOrUnknown(song.title), artist: textOrUnknown(song.artist), level: textOrUnknown(song.level), difficulty, type: textOrUnknown(song.type), version: textOrUnknown(song.version), bpm: typeof song.bpm === "number" && Number.isFinite(song.bpm) ? song.bpm : undefined, imageUrl: typeof song.imageUrl === "string" && song.imageUrl.trim() ? song.imageUrl : undefined, rouletteWeight: 1, intentionalBlankTitle: intentionalBlankTitle || undefined } satisfies Song;
+  });
+  const createdAt = typeof candidate.createdAt === "string" && !Number.isNaN(Date.parse(candidate.createdAt)) ? candidate.createdAt : new Date().toISOString();
+  return { format: CATALOG_SNAPSHOT_FORMAT, version: 1, createdAt, source: typeof candidate.source === "string" ? candidate.source : undefined, songs };
+}
+
+function matchPlaylistEntries(entries: PlaylistEntry[], index: Song[]) {
+  const songs: Song[] = [];
+  const missing: PlaylistEntry[] = [];
+  for (const entry of entries) {
+    const requestedDifficulty = normalizeCatalogValue(entry.difficulty);
+    const difficulty = requestedDifficulty === "remaster" || requestedDifficulty === "re:master" ? "re:master" : requestedDifficulty;
+    const song = index.find((item) => normalizeCatalogValue(item.title) === normalizeCatalogValue(entry.title) && normalizeCatalogValue(item.type) === normalizeCatalogValue(entry.type) && normalizeCatalogValue(item.difficulty) === difficulty);
+    if (song && !songs.some((item) => item.id === song.id)) songs.push(song);
+    else if (!song) missing.push(entry);
+  }
+  return { songs, missing };
+}
 
 function Cover({ index, song }: { index: number; song: Song }) {
   return <span className={`cover cover-${(index % 8) + 1}`} aria-hidden="true">{song.imageUrl && <img src={song.imageUrl} alt="" />}<i /><b /></span>;
@@ -32,6 +71,10 @@ export default function Home() {
   const [yamlImporting, setYamlImporting] = useState(false);
   const [yamlMessage, setYamlMessage] = useState("");
   const yamlInput = useRef<HTMLInputElement>(null);
+  const snapshotInput = useRef<HTMLInputElement>(null);
+  const [catalogSnapshot, setCatalogSnapshot] = useState<CatalogSnapshot | null>(null);
+  const [snapshotBusy, setSnapshotBusy] = useState<"download" | "upload" | null>(null);
+  const [snapshotMessage, setSnapshotMessage] = useState<{ text: string; error: boolean } | null>(null);
   const [copied, setCopied] = useState(false);
   const [configMenuOpen, setConfigMenuOpen] = useState(false);
   const [logoUploading, setLogoUploading] = useState(false);
@@ -42,7 +85,14 @@ export default function Home() {
   useEffect(() => {
     const local = loadState();
     const savedOperatorTheme = localStorage.getItem(OPERATOR_THEME_KEY);
-    queueMicrotask(() => { setMatch(local); setOperatorDark(savedOperatorTheme === "dark"); });
+    let savedSnapshot: CatalogSnapshot | null = null;
+    try {
+      const value = localStorage.getItem(CATALOG_SNAPSHOT_KEY);
+      if (value) savedSnapshot = parseCatalogSnapshot(JSON.parse(value));
+    } catch {
+      localStorage.removeItem(CATALOG_SNAPSHOT_KEY);
+    }
+    queueMicrotask(() => { setMatch(local); setOperatorDark(savedOperatorTheme === "dark"); setCatalogSnapshot(savedSnapshot); });
     fetch("/api/state", { cache: "no-store" }).then((r) => r.ok ? r.json() : null).then((state) => {
       if (state) setMatch((current) => { const incoming = normalizeMatch(state); return incoming.updatedAt >= current.updatedAt ? incoming : current; });
     }).catch(() => {}).finally(() => setReady(true));
@@ -67,12 +117,18 @@ export default function Home() {
     if (!poolEditing || catalogQuery.trim().length < 2) return;
     const timer = window.setTimeout(() => {
       setCatalogSongs([]); setCatalogLoading(true); setCatalogError("");
+      if (catalogSnapshot) {
+        const query = normalizeCatalogValue(catalogQuery);
+        const songs = catalogSnapshot.songs.filter((song) => normalizeCatalogValue(`${song.title} ${song.artist}`).includes(query)).sort((a, b) => Number.parseFloat(b.level) - Number.parseFloat(a.level)).slice(0, 24);
+        setCatalogSongs(songs); setCatalogLoading(false);
+        return;
+      }
       fetch(`/api/catalog?q=${encodeURIComponent(catalogQuery.trim())}`).then(async (r) => {
         const data = await r.json(); if (!r.ok) throw new Error(data.error || "Catalog search failed"); return data;
       }).then((data) => setCatalogSongs(data.songs || [])).catch((error) => setCatalogError(error.message)).finally(() => setCatalogLoading(false));
     }, 350);
     return () => window.clearTimeout(timer);
-  }, [catalogQuery, poolEditing]);
+  }, [catalogQuery, poolEditing, catalogSnapshot]);
 
   const selected = match.songs.find((song) => song.id === selectedId) ?? null;
   const resultBySong = useMemo(() => new Map(match.results.filter((r) => !r.skipped).map((r) => [r.songId, r])), [match.results]);
@@ -188,7 +244,7 @@ export default function Home() {
     setYamlImporting(true); setYamlMessage("");
     try {
       const text = await file.text();
-      const entries = text.split(/\r?\n/).flatMap((line) => {
+      const entries: PlaylistEntry[] = text.split(/\r?\n/).flatMap((line) => {
         const match = line.trim().match(/^-\s*(.+)$/);
         if (!match) return [];
         const value = match[1].trim().replace(/^(["'])(.*)\1$/, "$2");
@@ -196,18 +252,67 @@ export default function Home() {
         return title && type && difficulty ? [{ title, type, difficulty }] : [];
       });
       if (!entries.length) throw new Error("No arcade-songs playlist entries were found in this YAML file.");
-      const response = await fetch("/api/catalog", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ entries }) });
-      const data = await response.json();
-      if (!response.ok || !data.songs?.length) throw new Error(data.error || "None of the playlist songs could be matched.");
+      let data: { songs: Song[]; missing: PlaylistEntry[] };
+      if (catalogSnapshot) data = matchPlaylistEntries(entries, catalogSnapshot.songs);
+      else {
+        const response = await fetch("/api/catalog", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ entries }) });
+        data = await response.json();
+        if (!response.ok) throw new Error((data as { error?: string }).error || "The playlist could not be matched.");
+      }
+      if (!data.songs?.length) throw new Error("None of the playlist songs could be matched.");
       setMatch((m) => ({ ...m, songs: data.songs.map((song: Song) => ({ ...song, rouletteWeight: song.rouletteWeight ?? 1 })), phase: 0, roundStarted: false, overlayMode: "pool", phaseStartedAt: 0, rouletteStartedAt: 0, rouletteRunId: "", rouletteWinnerId: "", rouletteSequence: [], results: [], undoneResults: [] }));
       setSelectedId(null);
-      setYamlMessage(`Imported ${data.songs.length} song${data.songs.length === 1 ? "" : "s"}${data.missing?.length ? ` · ${data.missing.length} not found` : ""}.`);
+      setYamlMessage(`Imported ${data.songs.length} song${data.songs.length === 1 ? "" : "s"}${data.missing?.length ? ` · ${data.missing.length} not found` : ""}${catalogSnapshot ? " · offline snapshot" : ""}.`);
     } catch (error) {
       setYamlMessage(error instanceof Error ? error.message : "The YAML playlist could not be imported.");
     } finally {
       setYamlImporting(false);
       if (yamlInput.current) yamlInput.current.value = "";
     }
+  }
+
+  async function downloadCatalogSnapshot() {
+    setSnapshotBusy("download"); setSnapshotMessage(null);
+    try {
+      const response = await fetch("/api/catalog?snapshot=download", { cache: "no-store" });
+      const value = await response.json();
+      if (!response.ok) throw new Error(value.error || "A fresh database snapshot could not be created.");
+      const snapshot = parseCatalogSnapshot(value);
+      const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `maimai-arcade-songs-${snapshot.createdAt.slice(0, 10)}.json`;
+      document.body.appendChild(link); link.click(); link.remove();
+      URL.revokeObjectURL(url);
+      setSnapshotMessage({ text: `Downloaded ${snapshot.songs.length.toLocaleString()} charts from the live database.`, error: false });
+    } catch (error) {
+      setSnapshotMessage({ text: error instanceof Error ? error.message : "The database snapshot could not be downloaded.", error: true });
+    } finally {
+      setSnapshotBusy(null);
+    }
+  }
+
+  async function uploadCatalogSnapshot(file: File) {
+    setSnapshotBusy("upload"); setSnapshotMessage(null);
+    try {
+      if (file.size > 15 * 1024 * 1024) throw new Error("Snapshot files must be smaller than 15 MB.");
+      const snapshot = parseCatalogSnapshot(JSON.parse(await file.text()));
+      localStorage.setItem(CATALOG_SNAPSHOT_KEY, JSON.stringify(snapshot));
+      setCatalogSnapshot(snapshot); setCatalogSongs([]); setCatalogError("");
+      setSnapshotMessage({ text: `Offline snapshot active · ${snapshot.songs.length.toLocaleString()} charts · ${new Date(snapshot.createdAt).toLocaleDateString()}.`, error: false });
+    } catch (error) {
+      setSnapshotMessage({ text: error instanceof Error ? error.message : "The snapshot could not be loaded.", error: true });
+    } finally {
+      setSnapshotBusy(null);
+      if (snapshotInput.current) snapshotInput.current.value = "";
+    }
+  }
+
+  function useLiveCatalog() {
+    localStorage.removeItem(CATALOG_SNAPSHOT_KEY);
+    setCatalogSnapshot(null); setCatalogSongs([]); setCatalogError("");
+    setSnapshotMessage({ text: "Live arcade-songs database restored as the active catalog source.", error: false });
   }
 
   function updateFormat(field: "player1Bans" | "player2Bans" | "player1Picks" | "player2Picks", value: number) {
@@ -355,12 +460,14 @@ export default function Home() {
             <input aria-label={`Title for ${song.title}`} value={song.title} onChange={(e) => updateSong(song.id, "title", e.target.value)} />
             <input aria-label={`Artist for ${song.title}`} value={song.artist} onChange={(e) => updateSong(song.id, "artist", e.target.value)} />
             <input className="level-input" aria-label={`Level for ${song.title}`} value={song.level} onChange={(e) => updateSong(song.id, "level", e.target.value)} />
-            <select className="difficulty-input" aria-label={`Difficulty for ${song.title}`} value={song.difficulty ?? "MASTER"} onChange={(e) => updateSong(song.id, "difficulty", e.target.value)}><option>BASIC</option><option>ADVANCED</option><option>EXPERT</option><option>MASTER</option><option>Re:MASTER</option></select>
+            <select className="difficulty-input" aria-label={`Difficulty for ${song.title}`} value={song.difficulty ?? "MASTER"} onChange={(e) => updateSong(song.id, "difficulty", e.target.value)}><option>BASIC</option><option>ADVANCED</option><option>EXPERT</option><option>MASTER</option><option>Re:MASTER</option><option>UNKNOWN</option></select>
             <select aria-label={`Chart type for ${song.title}`} value={song.type ?? "DX"} onChange={(e) => updateSong(song.id, "type", e.target.value)}><option>DX</option><option>STD</option></select>
             <label className="roulette-weight"><span>ROULETTE %</span><input type="number" min="0" max="100" step="0.1" aria-label={`Roulette percentage weight for ${song.title}`} value={song.rouletteWeight ?? 1} onChange={(e) => updateSong(song.id, "rouletteWeight", Math.max(0, Math.min(100, Number(e.target.value))))} /><small>{rouletteEligible.some((eligible) => eligible.id === song.id) ? `${rouletteWeightTotal > 0 ? (((song.rouletteWeight ?? 1) / rouletteWeightTotal) * 100).toFixed(1) : (100 / Math.max(1, rouletteEligible.length)).toFixed(1)}% actual` : "Not eligible"}</small></label>
             <button className="remove-song" aria-label={`Remove ${song.title}`} onClick={() => removeSong(song.id)}>×</button>
           </div>)}</div></div>
-          <aside className="catalog-panel"><div className="catalog-brand"><span>↗</span><div><b>IMPORT FROM ARCADE-SONGS</b><small>maimai song & chart database</small></div></div><label className="catalog-search"><span>⌕</span><input value={catalogQuery} onChange={(e) => setCatalogQuery(e.target.value)} placeholder="Search title or artist…" autoFocus /></label>
+          <aside className="catalog-panel"><div className="catalog-brand"><span>{catalogSnapshot ? "◫" : "↗"}</span><div><b>IMPORT FROM ARCADE-SONGS</b><small>{catalogSnapshot ? "offline snapshot database" : "live maimai song & chart database"}</small></div></div>
+            <div className={`catalog-snapshot-tools${catalogSnapshot ? " active" : ""}`}><div className="catalog-source-status"><b>{catalogSnapshot ? "OFFLINE SNAPSHOT ACTIVE" : "DATABASE BACKUP"}</b><small>{catalogSnapshot ? `${catalogSnapshot.songs.length.toLocaleString()} charts · saved ${new Date(catalogSnapshot.createdAt).toLocaleDateString()}` : "Download a portable copy now, then upload it whenever the live catalog is unavailable."}</small></div><div className="catalog-snapshot-actions"><button type="button" disabled={snapshotBusy !== null} onClick={downloadCatalogSnapshot}>{snapshotBusy === "download" ? "DOWNLOADING…" : "↓ DOWNLOAD SNAPSHOT"}</button><input ref={snapshotInput} className="yaml-file-input" type="file" accept=".json,application/json" aria-label="Upload arcade-songs database snapshot" onChange={(event) => { const file = event.target.files?.[0]; if (file) uploadCatalogSnapshot(file); }} /><button type="button" disabled={snapshotBusy !== null} onClick={() => snapshotInput.current?.click()}>{snapshotBusy === "upload" ? "LOADING…" : "↑ USE SNAPSHOT"}</button>{catalogSnapshot && <button className="catalog-use-live" type="button" onClick={useLiveCatalog}>↻ USE LIVE</button>}</div>{snapshotMessage && <p className={`catalog-snapshot-message${snapshotMessage.error ? " error" : ""}`} role="status">{snapshotMessage.text}</p>}</div>
+            <label className="catalog-search"><span>⌕</span><input value={catalogQuery} onChange={(e) => setCatalogQuery(e.target.value)} placeholder="Search title or artist…" autoFocus /></label>
             <div className="catalog-results">{catalogLoading && <p className="catalog-message">Searching the maimai catalog…</p>}{catalogError && <p className="catalog-message error">{catalogError}</p>}{!catalogLoading && !catalogError && catalogQuery.length < 2 && <p className="catalog-message">Enter at least 2 characters to search.</p>}{catalogQuery.length >= 2 && catalogSongs.map((song) => { const added = match.songs.some((item) => item.id === song.id); return <div className="catalog-result" key={song.id}><img src={song.imageUrl} alt="" /><div><b>{song.title}</b><small>{song.artist}</small><em>{song.difficulty ?? "MASTER"} {song.level} · {song.type} {song.bpm ? `· ${song.bpm} BPM` : ""}</em></div><button disabled={added} onClick={() => addSong(song)}>{added ? "ADDED" : "+ ADD"}</button></div>; })}</div>
             <a href="https://arcade-songs.zetaraku.dev/maimai/" target="_blank" rel="noreferrer">Browse full source catalog ↗</a>
           </aside>
