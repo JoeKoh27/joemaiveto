@@ -2,7 +2,7 @@
 
 A tournament operator desk for building a maimai song pool, running player picks and bans, and displaying the process in OBS. It includes configurable turn orders, countdown timers, an animated random-song roulette, and a results screen.
 
-The portable Windows edition runs locally in a browser. Its runtime is included, so no Node.js installation, npm setup, ChatGPT account, or GPT Sites hosting is needed to use it.
+The portable Windows edition runs locally in a browser. Its runtime is included, so no external dependencies are required.
 
 ## Download and start
 
