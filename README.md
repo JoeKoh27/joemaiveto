@@ -1,108 +1,219 @@
-# vinext-starter
+# Maimai Song Pool Veto
 
-A clean full-stack starter running on
-[vinext](https://github.com/cloudflare/vinext), with optional Cloudflare D1 and
-Drizzle support.
+A tournament operator desk for building a maimai song pool, running player picks and bans, and displaying the process in OBS. It includes configurable turn orders, countdown timers, an animated random-song roulette, and a results screen.
 
-## Prerequisites
+The portable Windows edition runs locally in a browser. Its runtime is included, so no Node.js installation, npm setup, ChatGPT account, or GPT Sites hosting is needed to use it.
 
-- Node.js `>=22.13.0`
-- Linux with `flock`, `curl`, and GNU `timeout`
+## Download and start
 
-## Sites Lifecycle
+1. Open the [latest release](https://github.com/JoeKoh27/joemaiveto/releases/latest).
+2. Under **Assets**, download **Maimai-Veto-Windows-Portable.zip**.
+3. Extract the **entire ZIP** to a writable folder, such as `C:\\MaimaiVeto`.
+4. Double-click **Maimai-Veto.exe**.
+5. Keep the server window open while using the desk or OBS. Press **Ctrl+C** in that window to stop it.
 
-The Sites lifecycle CLI runs the locked dependency install before returning this checkout. Edit the source under `app/`, then checkpoint when a coherent milestone is ready to inspect or share. The remote Sites builder runs `npm run build` against the pushed commit. Do not repeat install or build as a normal pre-checkpoint step.
+The package is for **Windows 10/11 x64** on Intel/AMD PCs. Keep the executable and its `app`, `runtime`, and `data` folders together.
 
-This starter does not use `wrangler.jsonc`.
+| Page | Address |
+| --- | --- |
+| Operator control panel | http://127.0.0.1:3939/ |
+| OBS overlay | http://127.0.0.1:3939/overlay |
 
-`install:ci` is intentionally a single, non-retrying `npm ci`. It refuses a concurrent install for the same project, consumes a matching image-seeded npm cache with `--prefer-offline` while retaining registry fallback for a missing cache object, otherwise downloads and verifies the complete vinext tarball recorded in `package-lock.json`, limits npm to one socket, and terminates a stalled install. `build` applies a short timeout and then validates the Sites artifact. These helpers target Linux and use GNU `timeout`; they are not native macOS scripts.
+If the browser does not open automatically, open the control-panel address manually. Closing the browser does not stop the server.
 
-Scripts that need writable project-scoped home, npm, XDG, and temporary paths use `scripts/sites-env.sh`. The `dev` and `start` scripts honor the caller's runtime environment and keep Wrangler logs inside the checkout. The generated `.sites-runtime/` directory is disposable and ignored by Git.
+**Download the named portable ZIP under Assets.** GitHub's automatically generated **Source code** downloads are repository snapshots, not the ready-to-run Windows package.
 
-## Included Shape
+## Connect the overlay to OBS
 
-- edit site code under `app/`
-- `app/chatgpt-auth.ts` provides optional dispatch-owned ChatGPT sign-in helpers
-- `.openai/hosting.json` declares optional Sites D1 and R2 bindings
-- `vite.config.ts` simulates declared bindings for local development
-- `db/index.ts` reads the D1 binding from the Cloudflare Worker environment
-- `db/schema.ts` starts intentionally empty
-- `examples/d1/` contains an optional D1 example surface
-- `drizzle.config.ts` supports local migration generation when needed
+1. Start the app.
+2. In OBS, add a **Browser Source**.
+3. Leave **Local file** unchecked.
+4. Set the URL to `http://127.0.0.1:3939/overlay`.
+5. Start with **Width: 1920** and **Height: 1080**.
+6. Position and scale the source to fit the scene.
 
-## Workspace Auth Headers
+The operator desk's **Copy URL** button copies the overlay address. **Open Output** opens it in another browser tab for previewing.
 
-OpenAI workspace sites can read the current user's email from
-`oai-authenticated-user-email`.
+Use the control panel for operating the veto and the overlay URL for your broadcast. Both connect to the same local server, so OBS does not need to share your browser's storage. Updates normally appear within about a second.
 
-SIWC-authenticated workspace sites may also receive
-`oai-authenticated-user-full-name` when the user's SIWC profile has a non-empty
-`name` claim. The full-name value is percent-encoded UTF-8 and is accompanied by
-`oai-authenticated-user-full-name-encoding: percent-encoded-utf-8`.
+The default package serves only the PC running it. Run OBS and the app on the same computer.
 
-Treat the full name as optional and fall back to email when it is absent:
+## Set up a match
 
-```tsx
-import { headers } from "next/headers";
+Open **Match Setup** and configure the broadcast details:
 
-export default async function Home() {
-  const requestHeaders = await headers();
-  const email = requestHeaders.get("oai-authenticated-user-email");
-  const encodedFullName = requestHeaders.get("oai-authenticated-user-full-name");
-  const fullName =
-    encodedFullName &&
-    requestHeaders.get("oai-authenticated-user-full-name-encoding") ===
-      "percent-encoded-utf-8"
-      ? decodeURIComponent(encodedFullName)
-      : null;
+| Setting | Purpose |
+| --- | --- |
+| Event / Round | Tournament name and current bracket round |
+| Player 1 / Player 2 | Names displayed on the desk and overlay |
+| Tournament logo | Upload an image; square images work best |
+| OBS overlay color theme | Purple, blue, cyan, red, orange, or dark |
+| P1 / P2 bans | Number of bans for each player |
+| P1 / P2 picks | Number of picks for each player |
+| First ban / First pick | Which player starts each stage |
+| No Ban | Skip the ban stage for the whole match |
+| Action Timer | Enable separate ban and pick countdowns |
 
-  const displayName = fullName ?? email;
-  // ...
-}
+Bans happen before picks. Within each stage, turns alternate from the selected starting player until each player's configured actions are complete.
+
+Changing the veto format or starting-player order resets the current veto. Configure the format and finish building the pool before starting the round.
+
+The desk also has its own **Dark Mode / Light Mode** control. This changes the operator interface independently of the overlay theme.
+
+## Build the song pool
+
+Open **Edit Pool**. Each entry represents a specific chart, including its **STD/DX** type and difficulty.
+
+### Search the catalog
+
+1. Enter at least **two characters** from a song title or artist.
+2. Find the chart with the required type and difficulty.
+3. Click **+ Add**.
+
+The search uses the [arcade-songs maimai catalog](https://arcade-songs.zetaraku.dev/maimai/). Already-added charts are marked in the search results.
+
+### Add or edit entries manually
+
+Use **Add Custom** to create an entry, or edit the existing pool rows. You can change the title, artist, level, difficulty, chart type, and roulette weight. Use the remove button on a row to delete it.
+
+Close the editor with **Done** when the pool is ready. Pool changes save automatically.
+
+### Import a YAML playlist
+
+Click **Import YAML** in Edit Pool and select a `.yaml` or `.yml` playlist.
+
+The importer reads list entries in this format:
+
+```yaml
+- "VERTeX|STD|MASTER"
+- "ZEUS|DX|EXPERT"
 ```
 
-## Optional Dispatch-Owned ChatGPT Sign-In
+Each entry contains:
 
-Import the ready-to-use helpers from `app/chatgpt-auth.ts` when the site needs
-optional or required ChatGPT sign-in:
+```text
+Song title|Chart type|Difficulty
+```
 
-- Use `getChatGPTUser()` for optional signed-in UI.
-- Use `requireChatGPTUser(returnTo)` for server-rendered pages that should send
-  anonymous visitors through Sign in with ChatGPT.
-- Use `chatGPTSignInPath(returnTo)` and `chatGPTSignOutPath(returnTo)` for
-  browser links or actions.
-- Pass a same-origin relative `returnTo` path for the destination after sign-in
-  or sign-out. The helper validates and safely encodes it.
-- Mark protected pages with `export const dynamic = "force-dynamic"` because
-  they depend on per-request identity headers.
+Use `STD` or `DX` for the chart type and `BASIC`, `ADVANCED`, `EXPERT`, `MASTER`, or `Re:MASTER` for the difficulty. Titles must match the catalog; matching normalizes case and character width.
 
-Dispatch owns `/signin-with-chatgpt`, `/signout-with-chatgpt`, `/callback`, the
-OAuth cookies, and identity header injection. Do not implement app routes for
-those reserved paths. Routes that do not import and call the helper remain
-anonymous-compatible.
+A successful YAML import **replaces the current pool and resets the veto**. The import message reports how many charts were added and how many entries could not be matched. Check the result before starting a round.
 
-SIWC establishes identity only; it does not prove workspace membership. Use the
-Sites hosting platform's access policy controls for workspace-wide restrictions,
-or enforce explicit server-side membership or allowlist checks.
+## Run picks and bans
 
-Use SIWC for account pages, user-specific dashboards, saved records, and write
-actions tied to the current ChatGPT user. Leave public content anonymous.
+1. Confirm the players, format, and song pool.
+2. Click **Start Round** when both players are ready.
+3. Follow the current-player and action prompt on the desk.
+4. Click a song to select it.
+5. Click **Confirm Ban** or **Confirm Pick** to commit the action.
+6. Continue until the timeline shows the veto is complete.
 
-## Diagnostic Commands
+Selecting a song alone does not commit an action. A chart that has already been picked or banned cannot be selected again.
 
-- `npm run install:ci`: perform the one bounded lockfile install
-- `npm run dev`: start the Vite/Vinext development server
-- `npm run build`: build and validate the deployable Sites artifact
-- `npm run start`: start the built Vinext application
-- `npm test`: build, validate, and verify the rendered development-preview metadata
-- `npm run validate:artifact`: recheck an existing artifact's manifest and ESM `default.fetch` export
-- `npm run db:generate`: generate Drizzle migrations after schema changes
+| Control | Behaviour |
+| --- | --- |
+| No Ban during a ban turn | Record that the current player skips that one ban |
+| Undo | Reverse the last completed action |
+| Redo | Restore the most recently undone action |
+| Reset / New Veto | Clear the current veto and roulette, keeping the pool and match settings |
 
-Use build and validation commands for targeted diagnosis after a remote failure, not as part of the normal checkpoint path.
+The per-turn **No Ban** button is separate from the Match Setup **No Ban** switch: one skips a single turn, while the other removes the whole ban stage.
 
-The timeout defaults can be overridden for a controlled canary with `SITES_INSTALL_TIMEOUT`, `SITES_INSTALL_KILL_AFTER`, `SITES_BUILD_TIMEOUT`, and `SITES_BUILD_KILL_AFTER`. A timeout fails the command; the helpers never retry an unchanged install or build.
+### Timers
 
-## Learn More
+When enabled, the current action's countdown starts when the round begins and restarts for the next action. Ban and pick durations can be configured separately between **5 and 600 seconds**.
 
-- [vinext Documentation](https://github.com/cloudflare/vinext)
-- [Drizzle D1 Guide](https://orm.drizzle.team/docs/get-started/d1-new)
+The timer stops at zero. It does **not** automatically pick, ban, skip, or advance the turn; the operator decides what happens next.
+
+## Roulette and results
+
+After the configured picks and bans are complete:
+
+- Click **Show Results on OBS** to display the selected charts and the remaining/banned lists.
+- Click **Show Full Pool on OBS** to return to the pool view.
+- Click **Random Song Roulette** to choose an additional chart from the charts that remain available.
+- Use **Spin Roulette Again** to reroll if required.
+
+The roulette has an approximately **2-second lead-in followed by a 10-second spin**. Previously picked and banned charts are excluded. A roulette result appears as **Random** alongside the chosen charts on the results screen.
+
+### Roulette weights
+
+In Edit Pool, **Roulette %** sets each chart's relative weight. The displayed **actual** percentage is recalculated across the charts still eligible after the veto.
+
+For example, weights of `1`, `1`, and `2` give those three eligible charts chances of **25%**, **25%**, and **50%**. Equal positive weights give equal chances.
+
+Set a chart's weight to `0` to give it no weight while other eligible charts have positive weights. If all eligible weights are zero, selection falls back to equal chances.
+
+## Live catalog and snapshots
+
+The app runs locally, while external song data and jacket images remain online.
+
+| Feature | Data source |
+| --- | --- |
+| Catalog search and YAML matching | Live arcade-songs data, or the uploaded snapshot when selected |
+| Download Snapshot | A fresh copy of the live chart catalog |
+| Song jacket images | Original external image URLs |
+| Match state and OBS synchronization | Local server on your PC |
+
+The existing data endpoint is:
+
+```text
+https://dp4p6x0xfi5o9.cloudfront.net/maimai/data.json
+```
+
+When the live catalog cannot be reached, search and YAML matching can fall back to the bundled catalog. A fresh snapshot download requires the live service.
+
+To prepare a snapshot:
+
+1. Open **Edit Pool**.
+2. Click **Download Snapshot** while the live service is available.
+3. Keep the downloaded JSON file.
+4. Click **Use Snapshot** and select that file whenever you want to use it for search and YAML matching.
+5. Click **Use Live** to return to live requests.
+
+An uploaded snapshot stays active in that browser until you switch back. A catalog snapshot contains chart data and image URLs; it does **not** download the jacket images for offline use.
+
+## Saves, backups, and updates
+
+The portable app saves the shared match to:
+
+```text
+data/match-state.json
+```
+
+This file is in the `data` folder beside **Maimai-Veto.exe**. It stores the pool, match settings, logo, veto progress, and roulette state.
+
+- Back up the **data** folder.
+- Stop the server before replacing a save or moving the app.
+- To move to another PC, copy the entire extracted app folder.
+- When updating, extract the new release into a separate folder and copy your existing **data** folder into it before launching.
+- If migrating from the earlier Node-based local ZIP, copy its latest `data/match-state.json` into the portable package.
+
+Operator light/dark mode and uploaded catalog snapshots are saved separately in the browser. Use the same browser and the same `127.0.0.1` URL/port to retain those preferences. Re-upload a snapshot after changing browsers or PCs.
+
+## Troubleshooting
+
+| Problem | What to check |
+| --- | --- |
+| Nothing opens | Extract the entire ZIP first, then run Maimai-Veto.exe from the extracted folder. Read any error in the server window. |
+| Browser cannot connect | Keep the server window open and check the control-panel URL. |
+| Port 3939 is already in use | Stop another running copy of the app, or choose a different port below. |
+| OBS does not update | Check that the app is running, use the overlay URL with the correct port, and refresh the Browser Source. |
+| Catalog results seem outdated | Check whether a snapshot is active; select Use Live to return to the live catalog. |
+| Jacket images do not load | Check internet access to the external image service. Catalog snapshots do not include the image files. |
+| Match state cannot be loaded | Stop the server and restore a valid backup of data/match-state.json. Keep a copy of the affected file before replacing it. |
+
+To use a different port, open PowerShell in the extracted app folder:
+
+```powershell
+$env:PORT = '3940'
+.\\Maimai-Veto.exe
+```
+
+Then use `http://127.0.0.1:3940/` for the desk and `http://127.0.0.1:3940/overlay` in OBS.
+
+## Source and build information
+
+The portable release ZIP includes the matching local application source under `app/`, the launcher source under `launcher-source/`, and build instructions in `launcher-source/BUILD.txt`. Use those files when modifying or rebuilding the portable edition; the repository also retains the original hosted implementation.
+
+The Windows build was cross-compiled on Linux. Application and launcher checks passed, but execution on an actual Windows system has not yet been verified.
