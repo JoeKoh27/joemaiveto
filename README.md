@@ -8,7 +8,7 @@ The portable Windows edition runs locally in a browser. Its runtime is included,
 
 1. Open the [latest release](https://github.com/JoeKoh27/joemaiveto/releases/latest).
 2. Under **Assets**, download **Maimai-Veto-Windows-Portable.zip**.
-3. Extract the **entire ZIP** to a writable folder, such as `C:\\MaimaiVeto`.
+3. Extract the **entire ZIP** to a writable folder, such as `C:\MaimaiVeto`.
 4. Double-click **Maimai-Veto.exe**.
 5. Keep the server window open while using the desk or OBS. Press **Ctrl+C** in that window to stop it.
 
@@ -86,7 +86,7 @@ The importer reads list entries in this format:
 
 ```yaml
 - "VERTeX|STD|MASTER"
-- "ZEUS|DX|EXPERT"
+- "Garakuta Doll Play|STD|MASTER"
 ```
 
 Each entry contains:
@@ -207,7 +207,7 @@ To use a different port, open PowerShell in the extracted app folder:
 
 ```powershell
 $env:PORT = '3940'
-.\\Maimai-Veto.exe
+.\Maimai-Veto.exe
 ```
 
 Then use `http://127.0.0.1:3940/` for the desk and `http://127.0.0.1:3940/overlay` in OBS.
